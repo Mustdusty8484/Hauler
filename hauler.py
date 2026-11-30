@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Hauler - move Roblox assets you own to a new user or group via Open Cloud.
+
+Downloads each asset, re-uploads it under the target creator, and writes an
+old ID -> new ID table to mapping.json. Re-running skips anything already done.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import NamedTuple, Optional
+
+import requests
+from dotenv import load_dotenv
+
+BASE = "https://apis.roblox.com"
+
+
+class HaulError(Exception):
+    pass
+
+
+class FileInfo(NamedTuple):
+    asset_type: str
+    ext: str
+    content_type: str
+
+
+def sniff(data: bytes) -> Optional[FileInfo]:
+    """Work out what kind of file we downloaded from its first bytes."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return FileInfo("Decal", "png", "image/png")
+    if data.startswith(b"\xff\xd8\xff"):
+        return FileInfo("Decal", "jpeg", "image/jpeg")
+    if data.startswith(b"BM"):
+        return FileInfo("Decal", "bmp", "image/bmp")
+    if data.startswith(b"OggS"):
+        return FileInfo("Audio", "ogg", "audio/ogg")
+    if data.startswith(b"ID3") or (len(data) > 1 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0):
+        return FileInfo("Audio", "mp3", "audio/mpeg")
+    if data.startswith(b"Kaydara FBX Binary"):
+        return FileInfo("Model", "fbx", "model/fbx")
+    if data.startswith(b"glTF"):
+        return FileInfo("Model", "glb", "model/gltf-binary")
+    return None
+
+
+def api(method: str, url: str, retries: int = 5, **kwargs) -> requests.Response:
+    """requests wrapper that backs off when we hit rate limits."""
+    r = None
+    for attempt in range(retries):
+        r = requests.request(method, url, timeout=60, **kwargs)
+        if r.status_code == 429:
+            time.sleep(min(2 ** attempt, 30))
+            continue
+        return r
+    return r
+
+
+def download(asset_id: str, key: str) -> bytes:
+    r = api("GET", f"{BASE}/asset-delivery-api/v1/assetId/{asset_id}", headers={"x-api-key": key})
+    if r.status_code != 200:
+        raise HaulError(f"download failed ({r.status_code}): {r.text[:200]}")
+    locations = r.json().get("locations") or []
+    if not locations:
+        raise HaulError("no download location returned (no access to this asset?)")
+    f = requests.get(locations[0]["location"], timeout=120)
+    if f.status_code != 200:
+        raise HaulError(f"file fetch failed ({f.status_code})")
+    return f.content
+
+
+def upload(data: bytes, info: FileInfo, name: str, creator: dict, key: str, timeout: int = 180) -> str:
+    meta = {
+        "assetType": info.asset_type,
+        "displayName": name[:50],
+        "description": "Moved with Hauler",
+        "creationContext": {"creator": creator},
+    }
+    files = {
+        "request": (None, json.dumps(meta), "application/json"),
+        "fileContent": (f"asset.{info.ext}", data, info.content_type),
+    }
+    r = api("POST", f"{BASE}/assets/v1/assets", headers={"x-api-key": key}, files=files)
+    if r.status_code != 200:
+        raise HaulError(f"upload rejected ({r.status_code}): {r.text[:300]}")
+    op = r.json()
+    path = op["path"]
+    deadline = time.time() + timeout
+    while not op.get("done"):
+        if time.time() > deadline:
+            raise HaulError("timed out waiting for upload to finish")
+        time.sleep(2)
+        r = api("GET", f"{BASE}/assets/v1/{path}", headers={"x-api-key": key})
+        if r.status_code != 200:
+            raise HaulError(f"polling failed ({r.status_code}): {r.text[:200]}")
+        op = r.json()
+    if "error" in op:
+        raise HaulError(f"upload failed: {op['error'].get('message', op['error'])}")
+    return str(op["response"]["assetId"])
+
+
+def load_ids(args) -> list:
+    raw = list(args.id or [])
+    if args.ids:
+        data = json.loads(Path(args.ids).read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data = data.get("assets", [])
+        for item in data:
+            raw.append(item["id"] if isinstance(item, dict) else item)
+    seen, ids = set(), []
+    for x in raw:
+        x = str(x).strip()
+        if x.isdigit() and x not in seen:
+            seen.add(x)
+            ids.append(x)
+    return ids
+
+
+def main() -> int:
+    load_dotenv()
+    p = argparse.ArgumentParser(description="Move Roblox assets you own to another user or group.")
+    p.add_argument("--ids", help="JSON file: list of IDs, or the export from the Hauler Studio plugin")
+    p.add_argument("--id", action="append", help="single asset ID (repeatable)")
+    p.add_argument("--user", default=os.getenv("ROBLOX_USER_ID"), help="target user ID")
+    p.add_argument("--group", default=os.getenv("ROBLOX_GROUP_ID"), help="target group ID")
+    p.add_argument("--mapping", default="mapping.json", help="old->new ID table (default: mapping.json)")
+    p.add_argument("--failed", default="failed.json", help="where to log failures")
+    p.add_argument("--delay", type=float, default=1.0, help="seconds between assets")
+    p.add_argument("--dry-run", action="store_true", help="download and check files, don't upload")
+    args = p.parse_args()
+
+    key = os.getenv("ROBLOX_API_KEY")
+    if not key:
+        sys.exit("Set ROBLOX_API_KEY (see .env.example).")
+    if bool(args.user) == bool(args.group) and not args.dry_run:
+        sys.exit("Give exactly one target: --user or --group (or the matching env var).")
+    creator = {"groupId": args.group} if args.group else {"userId": args.user}
+
+    ids = load_ids(args)
+    if not ids:
+        sys.exit("No asset IDs given. Use --ids file.json or --id 123.")
+
+    mp = Path(args.mapping)
+    mapping = json.loads(mp.read_text()) if mp.exists() else {}
+    failed = {}
+
+    todo = [i for i in ids if i not in mapping]
+    print(f"{len(ids)} assets, {len(ids) - len(todo)} already done, {len(todo)} to go.")
+
+    for n, old in enumerate(todo, 1):
+        tag = f"[{n}/{len(todo)}] {old}"
+        try:
+            data = download(old, key)
+            info = sniff(data)
+            if info is None:
+                raise HaulError("unsupported file type (animations and Roblox-format meshes can't be uploaded via Open Cloud)")
+            if args.dry_run:
+                print(f"{tag}: OK ({info.asset_type}, {len(data)} bytes)")
+                continue
+            new = upload(data, info, f"Hauler {old}", creator, key)
+            mapping[old] = new
+            mp.write_text(json.dumps(mapping, indent=2))
+            print(f"{tag}: -> {new}")
+        except HaulError as e:
+            failed[old] = str(e)
+            print(f"{tag}: FAILED - {e}")
+        except requests.RequestException as e:
+            failed[old] = f"network error: {e}"
+            print(f"{tag}: FAILED - network error: {e}")
+        time.sleep(args.delay)
+
+    if failed:
+        Path(args.failed).write_text(json.dumps(failed, indent=2))
+        print(f"\n{len(failed)} failed, details in {args.failed}")
+    print(f"Done. Mapping saved to {args.mapping}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

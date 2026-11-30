@@ -1,0 +1,7 @@
+.env
+mapping.json
+failed.json
+ids.json
+__pycache__/
+.venv/
+*.pyc
