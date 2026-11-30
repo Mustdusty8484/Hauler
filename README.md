@@ -22,6 +22,12 @@ Get **HaulerSetup.exe** from the [latest release](https://github.com/Mustdusty84
 2. **Studio.** Restart Studio, open the **Hauler** panel from the Plugins tab, paste the token, and click **Scan place & send to Hauler**. Allow the HTTP request when Studio asks.
 3. **Monitor page.** Watch each asset upload. When the job finishes, the plugin swaps in the new IDs automatically (Ctrl+Z undoes it).
 
+### Sections
+
+The **dashboard** splits your assets into **Images, Audio, and Models**. Flip a section off to leave it out, click **run only this** to do one section at a time, or **Run enabled sections** for everything. The plugin has matching tick-boxes, so you can choose what to send from Studio. Finished assets are remembered, so you can run the other sections later and the plugin can apply results again.
+
+**Animations** show up on the dashboard but can't be moved: Open Cloud doesn't accept them.
+
 No Studio? Use the **batch** page: paste asset IDs and click *add & start*. The new IDs land in `mapping.json`.
 
 Create the API key at <https://create.roblox.com/dashboard/credentials> with **Assets API** (read + write) and **Asset Delivery API** (read).

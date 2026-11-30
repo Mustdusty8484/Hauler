@@ -277,6 +277,24 @@ makeLabel("Send & apply", true)
 makeLabel("Scans this place, sends the assets to Hauler, and swaps in the new IDs when it's done.")
 local jobStatus = makeLabel("")
 
+-- which sections to send
+local include = { Image = true, Audio = true, Mesh = true, Animation = false, Unknown = true }
+local function makeToggle(label, kind)
+	local b
+	local function refresh()
+		b.Text = (include[kind] and "[x]  " or "[  ]  ") .. label
+	end
+	b = makeButton("", function()
+		include[kind] = not include[kind]
+		refresh()
+	end)
+	refresh()
+end
+makeToggle("Images", "Image")
+makeToggle("Audio", "Audio")
+makeToggle("Meshes & models", "Mesh")
+makeToggle("Animations (can't be moved yet)", "Animation")
+
 local function applyFromHauler()
 	local res, err = request("GET", "/mapping")
 	if not res then
@@ -326,14 +344,20 @@ makeButton("Scan place & send to Hauler", function()
 	end
 	local list = {}
 	for _, id in ipairs(ids) do
-		table.insert(list, { id = id, kind = kinds[id] })
+		if include[kinds[id]] ~= false then
+			table.insert(list, { id = id, kind = kinds[id] })
+		end
+	end
+	if #list == 0 then
+		setStatus(jobStatus, "Nothing to send: no assets in the sections you ticked.")
+		return
 	end
 	local res, err = request("POST", "/scan", { assets = list })
 	if not res then
 		setStatus(jobStatus, "Couldn't reach Hauler: " .. tostring(err), true)
 		return
 	end
-	setStatus(jobStatus, ("Sent %d assets to Hauler."):format(#ids))
+	setStatus(jobStatus, ("Sent %d assets to Hauler."):format(#list))
 	startPolling()
 end)
 makeButton("Apply results from Hauler", applyFromHauler)

@@ -17,11 +17,15 @@ import requests
 from dotenv import load_dotenv
 
 BASE = "https://apis.roblox.com"
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 REPO = "Mustdusty8484/Hauler"
 
 
 class HaulError(Exception):
+    pass
+
+
+class SkipAsset(Exception):
     pass
 
 
@@ -105,8 +109,11 @@ def upload(data: bytes, info: FileInfo, name: str, creator: dict, key: str, time
     return str(op["response"]["assetId"])
 
 
-def parse_ids(text: str) -> list:
-    """Accept JSON (a list, or the plugin's export) or any text containing numbers."""
+def parse_assets(text: str) -> list:
+    """Parse JSON (a list, or the plugin's export) or any text with numbers.
+
+    Returns [(id, kind_or_None), ...] with duplicates removed.
+    """
     text = text.strip()
     try:
         data = json.loads(text)
@@ -114,22 +121,27 @@ def parse_ids(text: str) -> list:
             data = data.get("assets", [])
         if not isinstance(data, list):
             raise ValueError
-        raw = [i["id"] if isinstance(i, dict) else i for i in data]
+        pairs = [((i["id"], i.get("kind")) if isinstance(i, dict) else (i, None)) for i in data]
     except (ValueError, KeyError, TypeError):
-        raw = re.findall(r"\d+", text)
-    seen, ids = set(), []
-    for x in raw:
-        x = str(x).strip()
-        if x.isdigit() and x not in seen:
-            seen.add(x)
-            ids.append(x)
-    return ids
+        pairs = [(x, None) for x in re.findall(r"\d+", text)]
+    seen, out = set(), []
+    for raw, kind in pairs:
+        raw = str(raw).strip()
+        if raw.isdigit() and raw not in seen:
+            seen.add(raw)
+            out.append((raw, kind))
+    return out
+
+
+def parse_ids(text: str) -> list:
+    return [i for i, _ in parse_assets(text)]
 
 
 def haul(ids, key, creator, mapping_path="mapping.json", failed_path="failed.json",
          delay=1.0, dry_run=False, log=print, should_stop=lambda: False,
          progress=lambda done, total: None,
-         on_result=lambda old, status, detail, asset_type: None):
+         on_result=lambda old, status, detail, asset_type: None,
+         allowed_types=None):
     """Core loop, shared by the CLI and the GUI. Returns (mapping, failed)."""
     mp = Path(mapping_path)
     mapping = json.loads(mp.read_text()) if mp.exists() else {}
@@ -151,6 +163,8 @@ def haul(ids, key, creator, mapping_path="mapping.json", failed_path="failed.jso
             info = sniff(data)
             if info is None:
                 raise HaulError("unsupported file type (animations and Roblox-format meshes can't be uploaded via Open Cloud)")
+            if allowed_types is not None and info.asset_type not in allowed_types:
+                raise SkipAsset("not in the selected sections")
             if dry_run:
                 log(f"{tag}: OK ({info.asset_type}, {len(data)} bytes)")
                 on_result(old, "checked", "", info.asset_type)
@@ -160,6 +174,9 @@ def haul(ids, key, creator, mapping_path="mapping.json", failed_path="failed.jso
                 mp.write_text(json.dumps(mapping, indent=2))
                 log(f"{tag}: -> {new}")
                 on_result(old, "ok", new, info.asset_type)
+        except SkipAsset as e:
+            log(f"{tag}: skipped - {e}")
+            on_result(old, "skipped", str(e), info.asset_type)
         except HaulError as e:
             failed[old] = str(e)
             log(f"{tag}: FAILED - {e}")

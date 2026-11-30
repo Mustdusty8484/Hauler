@@ -101,8 +101,8 @@ def _handler(bridge):
                 n = 0
             if n <= 0 or n > MAX_BODY:
                 return self._send(413, {"error": "bad size"})
-            ids = hauler.parse_ids(self.rfile.read(n).decode("utf-8", "ignore"))
-            bridge.on_scan(ids)
-            self._send(200, {"ok": True, "count": len(ids)})
+            assets = hauler.parse_assets(self.rfile.read(n).decode("utf-8", "ignore"))
+            bridge.on_scan(assets)
+            self._send(200, {"ok": True, "count": len(assets)})
 
     return H
