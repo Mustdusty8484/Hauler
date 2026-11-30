@@ -7,6 +7,7 @@ old ID -> new ID table to mapping.json. Re-running skips anything already done.
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -16,6 +17,8 @@ import requests
 from dotenv import load_dotenv
 
 BASE = "https://apis.roblox.com"
+__version__ = "1.1.0"
+REPO = "Mustdusty8484/Hauler"
 
 
 class HaulError(Exception):
@@ -102,14 +105,18 @@ def upload(data: bytes, info: FileInfo, name: str, creator: dict, key: str, time
     return str(op["response"]["assetId"])
 
 
-def load_ids(args) -> list:
-    raw = list(args.id or [])
-    if args.ids:
-        data = json.loads(Path(args.ids).read_text(encoding="utf-8"))
+def parse_ids(text: str) -> list:
+    """Accept JSON (a list, or the plugin's export) or any text containing numbers."""
+    text = text.strip()
+    try:
+        data = json.loads(text)
         if isinstance(data, dict):
             data = data.get("assets", [])
-        for item in data:
-            raw.append(item["id"] if isinstance(item, dict) else item)
+        if not isinstance(data, list):
+            raise ValueError
+        raw = [i["id"] if isinstance(i, dict) else i for i in data]
+    except (ValueError, KeyError, TypeError):
+        raw = re.findall(r"\d+", text)
     seen, ids = set(), []
     for x in raw:
         x = str(x).strip()
@@ -119,10 +126,62 @@ def load_ids(args) -> list:
     return ids
 
 
+def haul(ids, key, creator, mapping_path="mapping.json", failed_path="failed.json",
+         delay=1.0, dry_run=False, log=print, should_stop=lambda: False,
+         progress=lambda done, total: None,
+         on_result=lambda old, status, detail, asset_type: None):
+    """Core loop, shared by the CLI and the GUI. Returns (mapping, failed)."""
+    mp = Path(mapping_path)
+    mapping = json.loads(mp.read_text()) if mp.exists() else {}
+    failed = {}
+
+    todo = [i for i in ids if i not in mapping]
+    log(f"{len(ids)} assets, {len(ids) - len(todo)} already done, {len(todo)} to go.")
+    for i in ids:
+        if i in mapping:
+            on_result(i, "cached", mapping[i], "")
+
+    for n, old in enumerate(todo, 1):
+        if should_stop():
+            log("Stopped.")
+            break
+        tag = f"[{n}/{len(todo)}] {old}"
+        try:
+            data = download(old, key)
+            info = sniff(data)
+            if info is None:
+                raise HaulError("unsupported file type (animations and Roblox-format meshes can't be uploaded via Open Cloud)")
+            if dry_run:
+                log(f"{tag}: OK ({info.asset_type}, {len(data)} bytes)")
+                on_result(old, "checked", "", info.asset_type)
+            else:
+                new = upload(data, info, f"Hauler {old}", creator, key)
+                mapping[old] = new
+                mp.write_text(json.dumps(mapping, indent=2))
+                log(f"{tag}: -> {new}")
+                on_result(old, "ok", new, info.asset_type)
+        except HaulError as e:
+            failed[old] = str(e)
+            log(f"{tag}: FAILED - {e}")
+            on_result(old, "failed", str(e), "")
+        except requests.RequestException as e:
+            failed[old] = f"network error: {e}"
+            log(f"{tag}: FAILED - network error: {e}")
+            on_result(old, "failed", f"network error: {e}", "")
+        progress(n, len(todo))
+        time.sleep(delay)
+
+    if failed:
+        Path(failed_path).write_text(json.dumps(failed, indent=2))
+        log(f"{len(failed)} failed, details in {failed_path}")
+    log(f"Done. Mapping saved to {mapping_path}")
+    return mapping, failed
+
+
 def main() -> int:
     load_dotenv()
     p = argparse.ArgumentParser(description="Move Roblox assets you own to another user or group.")
-    p.add_argument("--ids", help="JSON file: list of IDs, or the export from the Hauler Studio plugin")
+    p.add_argument("--ids", help="file with asset IDs: JSON list, plugin export, or plain text")
     p.add_argument("--id", action="append", help="single asset ID (repeatable)")
     p.add_argument("--user", default=os.getenv("ROBLOX_USER_ID"), help="target user ID")
     p.add_argument("--group", default=os.getenv("ROBLOX_GROUP_ID"), help="target group ID")
@@ -139,43 +198,14 @@ def main() -> int:
         sys.exit("Give exactly one target: --user or --group (or the matching env var).")
     creator = {"groupId": args.group} if args.group else {"userId": args.user}
 
-    ids = load_ids(args)
+    text = " ".join(args.id or [])
+    if args.ids:
+        text += "\n" + Path(args.ids).read_text(encoding="utf-8")
+    ids = parse_ids(text) if args.ids else parse_ids(" ".join(args.id or []))
     if not ids:
         sys.exit("No asset IDs given. Use --ids file.json or --id 123.")
 
-    mp = Path(args.mapping)
-    mapping = json.loads(mp.read_text()) if mp.exists() else {}
-    failed = {}
-
-    todo = [i for i in ids if i not in mapping]
-    print(f"{len(ids)} assets, {len(ids) - len(todo)} already done, {len(todo)} to go.")
-
-    for n, old in enumerate(todo, 1):
-        tag = f"[{n}/{len(todo)}] {old}"
-        try:
-            data = download(old, key)
-            info = sniff(data)
-            if info is None:
-                raise HaulError("unsupported file type (animations and Roblox-format meshes can't be uploaded via Open Cloud)")
-            if args.dry_run:
-                print(f"{tag}: OK ({info.asset_type}, {len(data)} bytes)")
-                continue
-            new = upload(data, info, f"Hauler {old}", creator, key)
-            mapping[old] = new
-            mp.write_text(json.dumps(mapping, indent=2))
-            print(f"{tag}: -> {new}")
-        except HaulError as e:
-            failed[old] = str(e)
-            print(f"{tag}: FAILED - {e}")
-        except requests.RequestException as e:
-            failed[old] = f"network error: {e}"
-            print(f"{tag}: FAILED - network error: {e}")
-        time.sleep(args.delay)
-
-    if failed:
-        Path(args.failed).write_text(json.dumps(failed, indent=2))
-        print(f"\n{len(failed)} failed, details in {args.failed}")
-    print(f"Done. Mapping saved to {args.mapping}")
+    _, failed = haul(ids, key, creator, args.mapping, args.failed, args.delay, args.dry_run)
     return 1 if failed else 0
 
 

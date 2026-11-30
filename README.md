@@ -4,54 +4,48 @@ Move Roblox assets you own to a new account or group, using official **Open Clou
 
 > **Only use this on assets you own or have permission to move.** Reuploading other people's work violates Roblox's Terms of Service.
 
-## How it works
+Hauler has three parts:
 
-1. **Export** (Studio plugin) scans your place for asset IDs and produces a list.
-2. **Haul** (`hauler.py`) downloads each asset, uploads it under the new owner, and writes `mapping.json` (old ID -> new ID).
-3. **Apply** (Studio plugin) swaps every old ID in the place for the new one.
+| Part | What it does |
+|------|--------------|
+| `plugin/Hauler.plugin.lua` | Studio panel: scans your place for asset IDs, then swaps old IDs for new ones |
+| `gui.py` | Desktop app: downloads and reuploads assets under the new owner |
+| `hauler.py` | Same thing as a command-line tool |
 
-## Setup
+## Download (Windows)
+
+Get **HaulerSetup.exe** from the [latest release](https://github.com/Mustdusty8484/Hauler/releases/latest), run it, and tick "Install the Roblox Studio plugin". No Python needed. (`Hauler.exe` alone and `Hauler.plugin.lua` are there too.) The installer is unsigned, so Windows SmartScreen may warn you on first run; you can always build from source. The app tells you when a newer release is out.
+
+## Usage
+
+1. **Setup page.** Paste your Open Cloud API key, choose the user/group to move assets to, and copy the connection token.
+2. **Studio.** Restart Studio, open the **Hauler** panel from the Plugins tab, paste the token, and click **Scan place & send to Hauler**. Allow the HTTP request when Studio asks.
+3. **Monitor page.** Watch each asset upload. When the job finishes, the plugin swaps in the new IDs automatically (Ctrl+Z undoes it).
+
+No Studio? Use the **batch** page: paste asset IDs and click *add & start*. The new IDs land in `mapping.json`.
+
+Create the API key at <https://create.roblox.com/dashboard/credentials> with **Assets API** (read + write) and **Asset Delivery API** (read).
+
+### From source
 
 ```
-git clone <this repo>
-cd hauler
+git clone https://github.com/Mustdusty8484/Hauler.git
+cd Hauler
 python -m venv .venv
-.venv\Scripts\activate        # Windows (macOS/Linux: source .venv/bin/activate)
+.venv\Scripts\activate        # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-copy .env.example .env        # macOS/Linux: cp .env.example .env
+python gui.py
 ```
 
-Create an API key at <https://create.roblox.com/dashboard/credentials> with:
-- **Assets API**: read + write
-- **Asset Delivery API** (legacy asset access): read
-
-Add your key and the target user **or** group ID to `.env`. Check the key's IP restrictions if requests get rejected.
-
-## Studio plugin
-
-Save `plugin/Hauler.plugin.lua` as a local plugin (right-click it in Explorer > *Save as Local Plugin*; paste it into a Script first if needed).
-
-1. Click **Export**. Copy the Source of `ServerStorage.HaulerExport` into `ids.json`.
-2. Run the CLI (below).
-3. Click **Apply**. It creates `ServerStorage.HaulerMapping` the first time; paste `mapping.json` into its Source and click **Apply** again. Ctrl+Z undoes it.
-
-## CLI
-
-```
-python hauler.py --ids ids.json
-python hauler.py --id 123456 --id 789012 --group 1234567
-python hauler.py --ids ids.json --dry-run     # check downloads without uploading
-```
-
-Reruns skip IDs already in `mapping.json`. Failures are listed in `failed.json`.
+CLI: `python hauler.py --ids ids.txt --group 1234567` (add `--dry-run` to only check downloads). Build the exe with `build.bat`.
 
 ## Supported assets
 
 | Type | Status |
 |------|--------|
-| Images (PNG/JPEG/BMP) | Supported, use the **Image** asset ID, not the Decal wrapper ID |
+| Images (PNG/JPEG/BMP) | Supported. Use the **Image** asset ID, not the Decal wrapper ID |
 | Audio (MP3/OGG) | Supported (subject to Roblox audio privacy and moderation rules) |
-| Models (FBX/glTF) | Supported only if the downloaded file is in one of those formats |
+| Models (FBX/glTF) | Only if the downloaded file is in one of those formats |
 | Animations, Roblox-format meshes | Not supported through Open Cloud; they fail with a clear message |
 
 Open Cloud capabilities change, so check the [official docs](https://create.roblox.com/docs/cloud) if something stops working.
@@ -59,7 +53,7 @@ Open Cloud capabilities change, so check the [official docs](https://create.robl
 ## Safety
 
 - `.env`, `mapping.json`, and `ids.json` are git-ignored. Never commit your API key; if you do, revoke it immediately.
-- Uploads go through Roblox moderation and can be rejected.
+- The GUI never saves your key. Uploads go through Roblox moderation and can be rejected.
 
 ## License
 
